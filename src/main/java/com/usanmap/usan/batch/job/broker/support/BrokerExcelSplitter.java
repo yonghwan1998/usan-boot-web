@@ -14,6 +14,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 @Component
 @RequiredArgsConstructor
@@ -42,6 +43,54 @@ public class BrokerExcelSplitter {
             return published;
         } finally {
             if (!committed) for (Path file : published) Files.deleteIfExists(file);
+            try (var paths = Files.walk(staging)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    public record ProgressFiles(Path completed, Path remaining) {}
+
+    // 경계는 원본의 1-based 행 번호이며 실패한 청크 전체는 remaining에 남긴다.
+    public ProgressFiles splitCommitted(Path source, int lastCommittedRow) throws Exception {
+        if (lastCommittedRow <= 0) return new ProgressFiles(null, source);
+        Path archive = Path.of(props.getArchive());
+        Files.createDirectories(archive);
+        Path staging = Files.createTempDirectory(source.getParent(), ".quota-");
+        String id = UUID.randomUUID().toString();
+        Path completed = archive.resolve(id + "_completed_" + source.getFileName());
+        Path backup = archive.resolve("quota-originals").resolve(id + "_" + source.getFileName());
+        boolean published = false;
+        try {
+            Path done = staging.resolve("completed.xlsx");
+            Path remaining = staging.resolve("remaining.xlsx");
+            SXSSFWorkbook a = new SXSSFWorkbook(50);
+            SXSSFWorkbook b = new SXSSFWorkbook(50);
+            try (a; b) {
+                a.setCompressTempFiles(true); b.setCompressTempFiles(true);
+                String name = props.getSheetName();
+                if (name == null || name.isBlank()) name = "data";
+                var sa = a.createSheet(name); var sb = b.createSheet(name);
+                int[] index = {0}, ra = {0}, rb = {0};
+                scan(source, (number, values) -> {
+                    if (index[0]++ < props.getHeaderRows()) {
+                        write(sa.createRow(ra[0]++), values); write(sb.createRow(rb[0]++), values);
+                    } else if (number <= lastCommittedRow) {
+                        write(sa.createRow(ra[0]++), values);
+                    } else write(sb.createRow(rb[0]++), values);
+                });
+                try (var out = Files.newOutputStream(done)) { a.write(out); }
+                try (var out = Files.newOutputStream(remaining)) { b.write(out); }
+            } finally { a.dispose(); b.dispose(); }
+            Files.createDirectories(backup.getParent());
+            Files.copy(source, backup);
+            Files.move(done, completed);
+            // 같은 파일 시스템 안에서 교체하여 실패 시 입력 원본을 유지한다.
+            Files.move(remaining, source, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            published = true;
+            return new ProgressFiles(completed, source);
+        } finally {
+            if (!published) Files.deleteIfExists(completed);
             try (var paths = Files.walk(staging)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
@@ -85,6 +134,10 @@ public class BrokerExcelSplitter {
 
     // 전체 행 목록 없이 SAX에서 한 행씩 전달한다.
     private void scan(Path source, Consumer<List<String>> consumer) throws Exception {
+        scan(source, (number, values) -> consumer.accept(values));
+    }
+
+    private void scan(Path source, BiConsumer<Integer, List<String>> consumer) throws Exception {
         try (var pkg = OPCPackage.open(source.toFile(), PackageAccess.READ)) {
             XSSFReader reader = new XSSFReader(pkg);
             var strings = new ReadOnlySharedStringsTable(pkg);
@@ -102,7 +155,7 @@ public class BrokerExcelSplitter {
                             while (row.size() <= col) row.add("");
                             row.set(col, value == null ? "" : value);
                         }
-                        public void endRow(int number) { consumer.accept(row); }
+                        public void endRow(int number) { consumer.accept(number + 1, row); }
                     };
                     parser.setContentHandler(new XSSFSheetXMLHandler(reader.getStylesTable(), null,
                             strings, handler, new DataFormatter(), false));
