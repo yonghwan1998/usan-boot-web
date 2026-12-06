@@ -3,6 +3,8 @@ package com.usanmap.usan.batch.job.broker;
 import org.springframework.batch.core.*;
 import org.springframework.batch.core.scope.context.ChunkContext;
 import com.usanmap.usan.batch.job.broker.support.FailedExcelHandler;
+import com.usanmap.usan.batch.job.broker.support.GeocodingQuotaHandler;
+import com.usanmap.usan.client.GeocodingQuotaExceededException;
 import org.springframework.batch.core.job.builder.JobBuilder;
 import org.springframework.batch.core.listener.JobExecutionListenerSupport;
 import org.springframework.batch.core.repository.JobRepository;
@@ -116,7 +118,8 @@ public class BrokerExcelIngestJobConfig {
     public Job brokerExcelIngestJob(JobRepository jobRepository,
                                     Step brokerExcelStep,
                                     FileMoveUtil fileMoveUtil,
-                                    FailedExcelHandler failedExcelHandler) {
+                                    FailedExcelHandler failedExcelHandler,
+                                    GeocodingQuotaHandler quotaHandler) {
         return new JobBuilder(JOB_NAME, jobRepository)
                 .start(brokerExcelStep)
                 .listener(new JobExecutionListenerSupport() {
@@ -125,7 +128,12 @@ public class BrokerExcelIngestJobConfig {
                         if (jobExecution.getStatus() == BatchStatus.COMPLETED) {
                             fileMoveUtil.moveToArchive(jobExecution.getJobParameters().getString("inputFile"));
                         } else if (jobExecution.getStatus() == BatchStatus.FAILED) {
-                            failedExcelHandler.handle(jobExecution);
+                            if (jobExecution.getAllFailureExceptions().stream()
+                                    .anyMatch(GeocodingQuotaExceededException::isCausedBy)) {
+                                quotaHandler.handle(jobExecution);
+                            } else {
+                                failedExcelHandler.handle(jobExecution);
+                            }
                         }
                     }
                 })

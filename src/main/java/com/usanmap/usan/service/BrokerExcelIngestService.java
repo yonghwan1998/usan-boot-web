@@ -1,6 +1,7 @@
 package com.usanmap.usan.service;
 
 import com.usanmap.usan.batch.job.broker.BrokerExcelIngestJobConfig;
+import com.usanmap.usan.client.GeocodingQuotaExceededException;
 import com.usanmap.usan.batch.job.broker.support.BatchExcelProps;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -50,6 +51,10 @@ public class BrokerExcelIngestService {
                             .addString("runId", UUID.randomUUID().toString())
                             .toJobParameters();
                     var execution = jobLauncher.run(brokerExcelIngestJob, params);
+                    if (execution.getAllFailureExceptions().stream().anyMatch(
+                            GeocodingQuotaExceededException::isCausedBy)) {
+                        throw new GeocodingQuotaExceededException();
+                    }
                     if (execution.getStatus() == BatchStatus.FAILED && Files.notExists(file)) {
                         // afterJob에서 실패 파일을 격리한 경우 다음 파일을 계속 처리한다.
                         log.warn("Excel batch failed; continuing with next file: {}, executionId={}",

@@ -1,5 +1,6 @@
 package com.usanmap.usan.batch.job.broker.processor;
 
+import com.usanmap.usan.client.GeocodingQuotaExceededException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.item.ItemProcessor;
@@ -42,6 +43,8 @@ public class NaverAddressEnrichProcessor implements ItemProcessor<BrokerRow, Enr
             resp = client.geocode(row.getAddress())
                     .blockOptional()
                     .orElse(null);
+        } catch (GeocodingQuotaExceededException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("[geocode error] error={} => {}", row.getAddress(), e.toString());
 
